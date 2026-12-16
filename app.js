@@ -173,7 +173,7 @@
       r.appendChild(f); r.appendChild(l);
       var m = input("email", "Email address", "email", data.email);
       var p = input("tel", "Phone number", "tel", data.phone); p.inputMode = "tel";
-      var hp = el("input", "hp"); hp.type = "text"; hp.name = "company_website"; hp.tabIndex = -1; hp.autocomplete = "off"; hp.setAttribute("aria-hidden", "true");
+      var hp = el("input", "hp"); hp.type = "text"; hp.name = "rbs_hp_x9"; hp.tabIndex = -1; hp.autocomplete = "off"; hp.setAttribute("aria-hidden", "true");
       var err = el("div");
       var b = el("button", "btn rbs-submit", "Get My Free Quote"); b.type = "button";
       root.appendChild(r); root.appendChild(m); root.appendChild(p); root.appendChild(hp); root.appendChild(err); root.appendChild(b);
@@ -185,7 +185,7 @@
         if (!data.first_name || !data.last_name) return err.appendChild(el("div", "err", "Please enter your first and last name."));
         if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email)) return err.appendChild(el("div", "err", "Please enter a valid email address."));
         if (d.length !== 10) return err.appendChild(el("div", "err", "Please enter a 10-digit phone number."));
-        if (hp.value) return; // bot
+        if (hp.value) { hp.value = ""; return err.appendChild(el("div", "err", "Please tap the button once more.")); } // autofill or bot: clear it so a second tap submits
         data.phone = d; submit(b, err);
       }
       b.onclick = go;
