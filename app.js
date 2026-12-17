@@ -2,18 +2,43 @@
   var CFG = window.RBS_CONFIG || {};
   var LIVE = (CFG.LIVE_HOSTS || []).some(function (h) { return location.hostname === h || location.hostname.slice(-(h.length + 1)) === "." + h; });
   var PREVIEW = !LIVE;
-  var CONSENT = "By tapping Get My Free Quote, you agree that Rainbow Bath & Shower may call or text you at this number about your free in-home quote, including with automated technology. Consent is not a condition of purchase. Message and data rates may apply. Reply STOP to opt out.";
+  // The final button's text. The consent line is built from it, so the two can never disagree.
+  var SUBMIT = CFG.SUBMIT_LABEL || "Get My Free Quote";
+  var CONSENT = "By tapping " + SUBMIT + ", you agree that Rainbow Bath & Shower may call or text you at this number about your free in-home quote, including with automated technology. Consent is not a condition of purchase. Message and data rates may apply. Reply STOP to opt out.";
+
+  // ---------- test mode ----------
+  // ?test=1 (or #test) turns it on and it sticks for this browser tab, through the form and the thank-you page.
+  // ?test=0, the Exit link in the banner, or closing the tab turns it off.
+  // In test mode: no GTM, so no Meta or GA4 events at all; WhatConverts can't see the form; the lead still goes
+  // to Zapier with is_test=yes (email only, no Hatch).
+  var qs = new URLSearchParams(location.search);
+  var TEST = qs.get("test") === "1" || location.hash === "#test";
+  try {
+    if (qs.get("test") === "0") ["rbs_test", "rbs_attr", "rbs_landing"].forEach(function (k) { sessionStorage.removeItem(k); });
+    else if (TEST) sessionStorage.setItem("rbs_test", "1");
+    else TEST = sessionStorage.getItem("rbs_test") === "1";
+  } catch (e) {}
+  var QUIET = PREVIEW || TEST; // nothing may be sent to Meta or Google
+  if (TEST) {
+    var tb = document.createElement("div");
+    tb.setAttribute("data-test-banner", "");
+    tb.style.cssText = "background:#fff3cd;color:#0d0a0b;text-align:center;font:600 15px/1.5 Poppins,system-ui,sans-serif;padding:8px 16px";
+    tb.innerHTML = "TEST MODE: no ad tracking, no texts. <a href='?test=0' style='color:#202372'>Exit test mode</a>";
+    document.body.insertBefore(tb, document.body.firstChild);
+  }
 
   // ---------- tracking ----------
   // Two modes, never both (so nothing double counts):
   //  - GTM mode (CFG.GTM_ID set): the page loads Google Tag Manager and only pushes dataLayer events.
   //    The Meta pixel and GA4 are tags inside that GTM container (see gtm/ folder).
   //  - Direct mode (no GTM_ID): the page loads the Meta pixel itself (and GA4 if GA4_ID is set).
-  // Previews (any host not in LIVE_HOSTS) load nothing.
+  // Previews (any host not in LIVE_HOSTS) and test mode load nothing. What would have been sent is listed in
+  // window.rbsTestLog (browser console) instead.
   // Never put product, "who it's for" or any health/mobility answer into tracking.
-  var GTM = !!CFG.GTM_ID && !PREVIEW;
+  var GTM = !!CFG.GTM_ID && !QUIET;
   var IS_TY = document.body.getAttribute("data-page") === "thank-you";
   window.dataLayer = window.dataLayer || [];
+  var testLog = window.rbsTestLog = [];
 
   // On the thank-you page, pick up the lead's contact details (stored at submit, removed right after)
   // for Meta advanced matching. Meta hashes them in the browser before sending.
@@ -47,20 +72,31 @@
     window.gtag = function () { dataLayer.push(arguments); };
     gtag("js", new Date()); gtag("config", CFG.GA4_ID);
   }
-  try { if (GTM) loadGTM(); else if (!PREVIEW) { loadPixel(); loadGtag(); } } catch (e) {}
+  try { if (GTM) loadGTM(); else if (!QUIET) { loadPixel(); loadGtag(); } } catch (e) {}
 
   // metaName: StartQuote / ReadFAQ / BeforeAfter. GTM and GA4 get the snake_case name.
   var GA_NAME = { StartQuote: "start_quote", ReadFAQ: "read_faq", BeforeAfter: "before_after" };
   function track(metaName) {
-    if (PREVIEW) return;
+    if (QUIET) { testLog.push({ event: GA_NAME[metaName], meta_event: metaName }); return; }
     if (GTM) { dataLayer.push({ event: GA_NAME[metaName], meta_event: metaName }); return; }
     try { if (window.fbq && CFG.PIXEL_ID) fbq("trackSingleCustom", CFG.PIXEL_ID, metaName); } catch (e) {}
     try { if (window.gtag) gtag("event", GA_NAME[metaName]); } catch (e) {}
   }
 
+  // Form funnel events, for GA4 only (no Meta tag listens for them). They say which step, never what was answered.
+  // Every key is sent every time, because GTM remembers old values between pushes.
+  function funnel(name, where, p) {
+    p = p || {};
+    var ev = { event: name, form_location: where, step_number: p.n, step_name: p.step, error_field: p.field, error_type: p.type, submit_result: p.result };
+    if (QUIET) { testLog.push(ev); return; }
+    if (GTM) { dataLayer.push(ev); return; }
+    try { if (window.gtag) { delete ev.event; gtag("event", name, ev); } } catch (e) {}
+  }
+
   // ---------- thank-you page: fire Lead once, with the same event_id sent to Zapier (for CAPI dedup) ----------
   if (IS_TY) {
-    if (eid && !PREVIEW) {
+    if (eid && QUIET) testLog.push({ event: "generate_lead", event_id: eid });
+    if (eid && !QUIET) {
       if (GTM) dataLayer.push({ event: "generate_lead", event_id: eid });
       else {
         try { if (window.fbq) fbq("trackSingle", CFG.PIXEL_ID, "Lead", {}, { eventID: eid }); } catch (e) {}
@@ -75,8 +111,8 @@
   }
 
   // ---------- attribution (survives the multi-step form) ----------
-  var KEYS = ["utm_source","utm_medium","utm_campaign","utm_content","utm_term","utm_id","fbclid"];
-  var qs = new URLSearchParams(location.search), attr = {}, landingUrl = location.href;
+  var KEYS = ["utm_source","utm_medium","utm_campaign","utm_content","utm_term","utm_id","campaign_id","adset_id","ad_id","fbclid"];
+  var attr = {}, landingUrl = location.href;
   try { attr = JSON.parse(sessionStorage.getItem("rbs_attr") || "{}"); } catch (e) {}
   KEYS.forEach(function (k) { if (qs.get(k)) attr[k] = qs.get(k); });
   try {
@@ -105,20 +141,37 @@
     { key: "timeline", q: "When Would You Like It Done?", opts: ["As soon as possible", "In the next 1 to 3 months", "Just researching for now"] },
     { key: "contact", q: "Last Step: How Do We Reach You to Set Up Your Free Quote?", type: "contact" }
   ];
-  var shared = {}, started = false;
+  var shared = {}, started = false, touched = false, stepsDone = {};
 
   function el(tag, cls, html) { var e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; }
   function esc(s) { return String(s).replace(/[&<>"]/g, function (c) { return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
   function input(type, ph, ac, val, label) {
-    var i = el("input"); i.type = type; i.placeholder = ph; i.autocomplete = ac; i.name = ({"postal-code": "zip", "given-name": "first_name", "family-name": "last_name", "email": "email", "tel": "phone"})[ac] || ac; i.value = val || ""; i.setAttribute("aria-label", label || ph); return i;
+    var i = el("input"); i.type = type; i.placeholder = ph; i.autocomplete = ac; i.name = ({"postal-code": "zip", "given-name": "first_name", "family-name": "last_name", "email": "email", "tel": "phone"})[ac] || ac; i.value = val || ""; if (label) i.setAttribute("aria-label", label); return i;
+  }
+  // A visible label above its field. WhatConverts names each field from this text, so changing the words
+  // ("First name", "Phone number"...) renames the field in WhatConverts.
+  // required / pattern: the page does its own checking; these stop WhatConverts logging blank or invalid tries.
+  function field(where, i, label, pattern) {
+    var w = el("div", "fld"), l = el("label", "", esc(label));
+    i.id = "q-" + where + "-" + i.name; l.htmlFor = i.id; i.required = true; if (pattern) i.setAttribute("pattern", pattern);
+    w.appendChild(l); w.appendChild(i); return w;
   }
 
-  function Funnel(root) {
-    var data = shared, i = -1, sending = false;
+  function Funnel(root, idx) {
+    var data = shared, i = -1, sending = false, where = idx ? "bottom" : "top";
     render();
+    // First time someone uses either form. Not called form_start, because GA4 already sends its own event with that name.
+    root.addEventListener("focusin", function (e) {
+      if (!touched && e.target.name === "zip") { touched = true; funnel("quote_form_start", where, { n: 0, step: "zip" }); }
+    });
+    function stepDone(n, key) { if (!stepsDone[key]) { stepsDone[key] = true; funnel("form_step_completed", where, { n: n, step: key }); } }
+    function invalid(n, step, name, type) { funnel("form_validation_error", where, { n: n, step: step, field: name, type: type }); }
 
     function render() {
       root.innerHTML = "";
+      // WhatConverts tracks form.funnel + .rbs-submit and pairs them by position, so only a form showing the
+      // contact step may carry the class. In test mode neither does, which keeps test leads out of WhatConverts.
+      root.classList.toggle("funnel", !TEST && i >= 0 && STEPS[i].type === "contact");
       if (i < 0) return renderZip();
       var s = STEPS[i];
       root.appendChild(el("div", "step-n", "Step " + (i + 1) + " of " + STEPS.length));
@@ -128,7 +181,7 @@
         var box = el("div", "choices");
         s.opts.forEach(function (o) {
           var b = el("button", "choice" + (data[s.key] === o ? " on" : ""), esc(o)); b.type = "button";
-          b.onclick = function () { data[s.key] = o; i++; render(); };
+          b.onclick = function () { data[s.key] = o; stepDone(i + 1, s.key); i++; render(); };
           box.appendChild(b);
         });
         root.appendChild(box);
@@ -144,18 +197,21 @@
     }
 
     function renderZip() {
-      root.appendChild(el("p", "q", "Enter the Zip Code of the Home"));
-      var inp = input("text", "ZIP code", "postal-code", data.zip, "ZIP code of the home");
+      var zl = el("label", "q", "Enter the Zip Code of the Home"); root.appendChild(zl);
+      var inp = input("text", "ZIP code", "postal-code", data.zip);
+      inp.id = zl.htmlFor = "q-" + where + "-zip";
       inp.inputMode = "numeric"; inp.maxLength = 5;
       var msg = el("div");
       var b = el("button", "btn", "Get My Free Quote"); b.type = "button";
       function go() {
         var z = inp.value.trim(); msg.innerHTML = "";
-        if (!/^\d{5}$/.test(z)) { msg.appendChild(el("div", "err", "Please enter a 5-digit ZIP code.")); return; }
+        if (!/^\d{5}$/.test(z)) { msg.appendChild(el("div", "err", "Please enter a 5-digit ZIP code.")); invalid(0, "zip", "zip", "format"); return; }
         if (!AREA.test(z)) {
           msg.appendChild(el("div", "oos", "Thanks for your interest. That zip looks outside our service area of Northern Michigan and the Eastern U.P. If the home is up here, call us at <a href='tel:" + CFG.PHONE_TEL + "'><b>" + esc(CFG.PHONE_DISPLAY) + "</b></a> and we'll sort it out."));
+          invalid(0, "zip", "zip", "out_of_area");
           return;
         }
+        if (!stepsDone.zip) { stepsDone.zip = true; funnel("zip_completed", where, { n: 0, step: "zip" }); }
         data.zip = z; data.office = office(z); i = 0;
         if (!started) { started = true; track("StartQuote"); }
         render();
@@ -168,38 +224,45 @@
 
     function renderContact() {
       var r = el("div", "row2");
-      var f = input("text", "First name", "given-name", data.first_name);
-      var l = input("text", "Last name", "family-name", data.last_name);
-      r.appendChild(f); r.appendChild(l);
-      var m = input("email", "Email address", "email", data.email);
-      var p = input("tel", "Phone number", "tel", data.phone); p.inputMode = "tel";
+      var f = input("text", "", "given-name", data.first_name);
+      var l = input("text", "", "family-name", data.last_name);
+      r.appendChild(field(where, f, "First name")); r.appendChild(field(where, l, "Last name"));
+      var m = input("email", "", "email", data.email);
+      var p = input("tel", "", "tel", data.phone); p.inputMode = "tel";
       var hp = el("input", "hp"); hp.type = "text"; hp.name = "rbs_hp_x9"; hp.tabIndex = -1; hp.autocomplete = "off"; hp.setAttribute("aria-hidden", "true");
       var err = el("div");
-      var b = el("button", "btn rbs-submit", "Get My Free Quote"); b.type = "button";
-      root.appendChild(r); root.appendChild(m); root.appendChild(p); root.appendChild(hp); root.appendChild(err); root.appendChild(b);
+      var b = el("button", "btn" + (TEST ? "" : " rbs-submit"), esc(SUBMIT)); b.type = "button";
+      root.appendChild(r);
+      root.appendChild(field(where, m, "Email address", "^\\s*[^\\s@]+@[^\\s@]+\\.[^\\s@]{2,}\\s*$"));
+      root.appendChild(field(where, p, "Phone number", "^\\D*(1\\D*)?(\\d\\D*){10}$"));
+      root.appendChild(hp); root.appendChild(err); root.appendChild(b);
       root.appendChild(el("p", "fine left", esc(CONSENT) + " See our <a href='" + CFG.PRIVACY_URL + "' target='_blank' rel='noopener'>Privacy Policy</a>."));
+      function bad(name, type, msg) { invalid(5, "contact", name, type); err.appendChild(el("div", "err", msg)); }
       function go() {
+        if (sending) return;
         err.innerHTML = "";
+        funnel("form_submit_attempt", where, { n: 5, step: "contact" });
         data.first_name = f.value.trim(); data.last_name = l.value.trim(); data.email = m.value.trim();
         var d = p.value.replace(/\D/g, "").replace(/^1(?=\d{10}$)/, ""); data.phone = p.value;
-        if (!data.first_name || !data.last_name) return err.appendChild(el("div", "err", "Please enter your first and last name."));
-        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email)) return err.appendChild(el("div", "err", "Please enter a valid email address."));
-        if (d.length !== 10) return err.appendChild(el("div", "err", "Please enter a 10-digit phone number."));
-        if (hp.value) { hp.value = ""; return err.appendChild(el("div", "err", "Please tap the button once more.")); } // autofill or bot: clear it so a second tap submits
-        data.phone = d; submit(b, err);
+        if (!data.first_name || !data.last_name) return bad(data.first_name ? "last_name" : "first_name", "missing", "Please enter your first and last name.");
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(data.email)) return bad("email", data.email ? "format" : "missing", "Please enter a valid email address.");
+        if (d.length !== 10) return bad("phone", d ? "format" : "missing", "Please enter a 10-digit phone number.");
+        if (hp.value) { hp.value = ""; return bad("hidden_field", "autofilled", "Please tap the button once more."); } // autofill or bot: clear it so a second tap submits
+        data.phone = d; stepDone(5, "contact"); submit(b, err);
       }
       b.onclick = go;
-      [f, l, m, p].forEach(function (x) { x.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); go(); } }; });
+      // Enter presses the real button, because WhatConverts only notices button clicks
+      [f, l, m, p].forEach(function (x) { x.onkeydown = function (e) { if (e.key === "Enter") { e.preventDefault(); b.click(); } }; });
     }
 
     function submit(btn, err) {
       if (sending) return;
-      var test = qs.get("test") === "1" || location.hash === "#test";
       if (PREVIEW) { // demo mode: never send from a preview
         try { sessionStorage.setItem("rbs_preview", "1"); sessionStorage.setItem("rbs_first", data.first_name); } catch (e) {}
         location.href = CFG.THANK_YOU_PATH; return;
       }
-      if (!CFG.WEBHOOK_URL && !test) {
+      if (!CFG.WEBHOOK_URL && !TEST) {
+        funnel("form_submit_failure", where, { n: 5, step: "contact", result: "not_configured" });
         err.appendChild(el("div", "err", "Something went wrong on our end. Please call us at " + esc(CFG.PHONE_DISPLAY) + " and we'll set up your free quote."));
         return;
       }
@@ -216,18 +279,24 @@
         homeowner: data.homeowner, timeline: data.timeline,
         lead_source: CFG.LEAD_SOURCE, brand: "Bath", page_url: landingUrl, referrer: document.referrer,
         event_id: eid, fbp: cookie("_fbp"), fbc: fbc(), user_agent: navigator.userAgent,
-        consent_text: CONSENT, submitted_at: new Date().toISOString(), is_test: test ? "yes" : "no"
+        consent_text: CONSENT, submitted_at: new Date().toISOString(), is_test: TEST ? "yes" : "no"
       }, attr);
-      function done() { location.href = CFG.THANK_YOU_PATH + (test ? "?test=1" : ""); }
+      function done() { location.href = CFG.THANK_YOU_PATH + (TEST ? "?test=1" : ""); }
       if (!CFG.WEBHOOK_URL) return done();
       var finished = false;
-      function once() { if (!finished) { finished = true; done(); } }
+      // "sent" = the browser delivered it; "timeout" = no answer within 4 seconds. Zapier's reply can't be read from
+      // here, so neither one proves Zapier accepted the lead.
+      function once(result) { if (!finished) { finished = true; funnel("form_submit_sent", where, { n: 5, step: "contact", result: result }); done(); } }
       fetch(CFG.WEBHOOK_URL, { method: "POST", mode: "no-cors", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(payload).toString(), keepalive: true })
-        .then(once, function () {
-          sending = false; btn.disabled = false; btn.textContent = "Get My Free Quote";
+        .then(function () { once("sent"); }, function () {
+          if (finished) return; // already on the way to the thank-you page
+          finished = true;
+          try { sessionStorage.removeItem("rbs_event_id"); sessionStorage.removeItem("rbs_ud"); } catch (e) {} // a failed send must never count as a Lead
+          funnel("form_submit_failure", where, { n: 5, step: "contact", result: "network_error" });
+          sending = false; btn.disabled = false; btn.textContent = SUBMIT;
           err.appendChild(el("div", "err", "We couldn't send that. Please try again or call " + esc(CFG.PHONE_DISPLAY) + "."));
         });
-      setTimeout(once, 4000);
+      setTimeout(function () { once("timeout"); }, 4000);
     }
 
     root._reset = function () { if (!sending) { i = data.zip ? 0 : -1; render(); } };
@@ -240,7 +309,7 @@
     if (n && f) n.textContent = ", " + f;
   }
   fillPhones();
-  var forms = [].slice.call(document.querySelectorAll("[data-funnel]")).map(function (r) { new Funnel(r); return r; });
+  var forms = [].slice.call(document.querySelectorAll("[data-funnel]")).map(function (r, n) { new Funnel(r, n); return r; });
   // A "Get my free quote" link elsewhere on the page jumps to the top form and picks up where they left off
   document.querySelectorAll("[data-to-form]").forEach(function (a) {
     a.addEventListener("click", function () { forms[0] && forms[0]._reset(); });
