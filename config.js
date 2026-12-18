@@ -23,6 +23,9 @@ window.RBS_CONFIG = {
   // demo: it goes to the thank-you page with a "preview" note and sends nothing.
   LIVE_HOSTS: ["go.rainbowbathandshower.com", "github.io"],
 
+  // Text on the final button. The consent line under it uses the same words automatically.
+  SUBMIT_LABEL: "Get My Free Quote",
+
   THANK_YOU_PATH: "thank-you/index.html",
   LEAD_SOURCE: "Meta Landing Page - Bath",
   PRIVACY_URL: "https://www.rainbowbathandshower.com/privacy-policy"
